@@ -37,6 +37,8 @@ npm install mocks-to-playwright --save-dev
 
 `@playwright/test` (1.29 or newer) is a peer dependency. Refer to the [Playwright documentation](https://playwright.dev/docs/intro) to set it up.
 
+_"mocks-to-playwright"_ is published as an ES module only and needs Node.js 20.19+ or 22.12+. On those versions CommonJS code can still load it with `require("mocks-to-playwright")`.
+
 ## How It Works
 
 1. Generate Mocks: Use _"har-to-mocks"_ to generate mocks from actual server responses (see the [har-to-mocks docs](https://peterknezek.github.io/har-to-mocks/docs.html#cli)).
