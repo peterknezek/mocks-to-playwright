@@ -46,8 +46,15 @@ jobs:
       - name: Build
         run: bun run build
 
+      # semantic-release needs Node >=26.13, while the tests above run on the Node of the users
+      - name: Setup Node.js for semantic-release
+        uses: actions/setup-node@v5
+        with:
+          node-version: 26
+
+      # bunx runs the binary of the last -p package, so semantic-release goes last
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
           NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: bunx -p semantic-release -p @semantic-release/exec semantic-release
+        run: bunx -p @semantic-release/exec -p semantic-release semantic-release
