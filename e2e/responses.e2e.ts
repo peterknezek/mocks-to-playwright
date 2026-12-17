@@ -104,4 +104,16 @@ test.describe("createAnswerRoute", () => {
 
     expect((await page.goto(`${APP_ORIGIN}/client`))?.status()).toBe(404);
   });
+
+  test("does not answer the load of an iframe", async ({ page }) => {
+    await createAnswerRoute([API_ORIGIN], () => ({ status: 200, json: {} }))(page);
+
+    const [response] = await Promise.all([
+      page.waitForResponse(`${API_ORIGIN}/terms`),
+      page.evaluate((src) => {
+        document.body.append(Object.assign(document.createElement("iframe"), { src }));
+      }, `${API_ORIGIN}/terms`),
+    ]);
+    expect(response.status()).toBe(404);
+  });
 });

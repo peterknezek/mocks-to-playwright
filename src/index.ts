@@ -59,7 +59,7 @@ const fulfill = (route: Route, json: unknown, { status = 200, headers, body }: R
 
 /**
  * Function that modifies the response data.
- * It returns the new JSON, or `reply(json, { status, headers, body })` for the whole response.
+ * It returns the new JSON, or `reply(json, { status, headers, body })` for the whole response. It may be async.
  */
 type ModifierFn<R> = (json: R, reply: ReplyFn) => any;
 
@@ -77,6 +77,18 @@ export type MockRoute = (target: Page | BrowserContext) => Promise<void>;
 
 // "/client/" is the same endpoint as "/client", as it is for MSW
 const withoutLastSlash = (pathname: string) => pathname.replace(/\/$/, "");
+
+/**
+ * A copy, because a modifier may change the JSON in place and the next request reads it again.
+ * Generated mocks can always be copied; a handwritten one with a function cannot, and is passed as it is.
+ */
+const copyOf = (json: any) => {
+  try {
+    return structuredClone(json);
+  } catch {
+    return json;
+  }
+};
 
 const createMocksRequest =
   <P extends Path>(options: CreateMockRoutesOptions<P>) =>
@@ -108,9 +120,8 @@ const createMocksRequest =
         return fulfill(route, data);
       }
 
-      // The modifier gets a copy, because it may change the JSON in place and the next request reads it again.
-      // An error in it is left to Playwright, which fails the test with it.
-      const result = modifier(structuredClone(data), reply);
+      // An error in the modifier is left to Playwright, which fails the test with it.
+      const result = await modifier(copyOf(data), reply);
       return result instanceof Reply ? fulfill(route, result.json, result.options) : fulfill(route, result);
     };
 
@@ -329,6 +340,20 @@ export type AnswerRequest = (request: {
   body: unknown;
 }) => Answer | undefined | Promise<Answer | undefined>;
 
+/**
+ * The origin the way the browser writes it. Without a scheme, "localhost:3000" is still a valid URL,
+ * but its origin is the text "null", which would match nothing without a word.
+ */
+const parseOrigin = (text: string) => {
+  const origin = URL.canParse(text) ? new URL(text).origin : "null";
+  if (origin === "null") {
+    throw new TypeError(
+      `[mocks-to-playwright] Invalid origin "${text}". Use the scheme, the domain and the port, such as "https://api.example.com".`
+    );
+  }
+  return origin;
+};
+
 const parseBody = (text: string): unknown => {
   try {
     return JSON.parse(text);
@@ -340,7 +365,7 @@ const parseBody = (text: string): unknown => {
 /**
  * Creates one route for every request to the given origins, with any method and path.
  * Unlike `mock.get()`, it needs no mock file: a function decides each response.
- * Navigations are left alone, as they are by the mocks.
+ * Navigations, the load of an iframe included, are left alone, as they are by the mocks.
  * @param origins The origins to intercept, that is the scheme, the domain and the port of each.
  * @param answer A function that decides the response.
  * @example
@@ -354,7 +379,7 @@ const parseBody = (text: string): unknown => {
  * ```
  */
 export const createAnswerRoute = (origins: readonly string[], answer: AnswerRequest): MockRoute => {
-  const anyOrigin = origins.map((origin) => new URL(origin).origin);
+  const anyOrigin = origins.map(parseOrigin);
 
   return async (target) => {
     await target.route(

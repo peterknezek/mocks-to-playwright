@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
 import type { BrowserContext, Page, Route } from "@playwright/test";
-import { applyMocks, createMockRoutes } from "./index.js";
+import { applyMocks, createAnswerRoute, createMockRoutes } from "./index.js";
 
 type UrlPredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<unknown>;
@@ -253,6 +253,36 @@ describe("[createMocksRequest] Mocks functionality", () => {
     }
   });
 
+  it("should wait for an async modifier", async () => {
+    const { mock } = createMockRoutes({
+      mocks: { "/api/test/GET": Promise.resolve({ default: { test: "value" } }) },
+    });
+
+    const changed = createFakeRoute("https://app.test/api/test");
+    await (await register(mock.get("/api/test", async (json) => ({ ...json, modified: true })))).handler(changed.route);
+    expect(changed.fulfill).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 200, json: { test: "value", modified: true } })
+    );
+
+    const replied = createFakeRoute("https://app.test/api/test");
+    await (
+      await register(mock.get("/api/test", async (json, reply) => reply(json, { status: 400 })))
+    ).handler(replied.route);
+    expect(replied.fulfill).toHaveBeenCalledWith(expect.objectContaining({ status: 400, json: { test: "value" } }));
+  });
+
+  it("should give the modifier a mock that cannot be copied as it is", async () => {
+    const { mock } = createMockRoutes({
+      mocks: { "/api/test/GET": Promise.resolve({ default: { greet: () => "Hi" } }) },
+    });
+    const { handler } = await register(mock.get("/api/test", (json) => ({ said: json.greet() })));
+    const { route, fulfill } = createFakeRoute("https://app.test/api/test");
+
+    await handler(route);
+
+    expect(fulfill).toHaveBeenCalledWith(expect.objectContaining({ json: { said: "Hi" } }));
+  });
+
   it("should not take an error in the modifier for a missing mock", async () => {
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const { mock } = createMockRoutes({
@@ -338,6 +368,16 @@ describe("[createMocksRequest] Mocks functionality", () => {
     expect(consoleErrorSpy).not.toHaveBeenCalled();
     consoleInfoSpy.mockRestore();
     consoleErrorSpy.mockRestore();
+  });
+});
+
+describe("[createAnswerRoute] Origins", () => {
+  it("should fail at once for an invalid origin", () => {
+    for (const invalid of ["api.example.com", "api.example.com:8080", "localhost:3000", "file:///mocks"]) {
+      expect(() => createAnswerRoute(["https://api.example.com", invalid], () => undefined)).toThrow(
+        `Invalid origin "${invalid}"`
+      );
+    }
   });
 });
 

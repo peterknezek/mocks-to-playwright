@@ -232,7 +232,7 @@ await mock.get("/client", (client, reply) => (signedIn ? client : reply(undefine
 | `headers` | `Record<string, string>` | Headers of the response.                                       |
 | `body`    | `string \| Uint8Array`   | Sent instead of the JSON. Set its `Content-Type` in `headers`. |
 
-- The modifier gets a copy of the JSON for every request, so it may change it in place.
+- The modifier gets a copy of the JSON for every request, so it may change it in place. It may be async.
 - An error thrown in a modifier fails the test.
 
 ### One route for a whole API
@@ -254,12 +254,14 @@ await applyMocks(page, [
 
 The function gets the `method`, the whole `url` and the `body` the app sent: the parsed JSON, or the text when it is not JSON. It may be async. It returns `{ status, json, headers, body }`, where only `status` is required, or `undefined` to fall back to the other routes.
 
+Navigation requests are the exception: opening a page, also in an iframe, never asks the function and falls back to the other routes. Mock a document shown that way with `page.route()`.
+
 ### Route order and matching
 
 - **The route registered last is checked first.** That is Playwright's rule for `page.route()`, and it is why a later mock overrides an earlier one. Page routes are checked before context routes.
 - **Pathname and method.** A mock matches when the request's pathname equals the mock's path and the method equals the mock's method. With the `origin` option, the origin must match too; without it, requests to any origin match. Paths are compared literally (no `:param` or `*` patterns), except that a slash at the end makes no difference.
 - **The query string is ignored**, the same way MSW ignores it: `mock.get("/client")` also serves `/client?page=2`.
-- **Anything else falls back.** For a request with another method, the mock calls `route.fallback()`, so other routes (including the mocks for the other methods of the same path) still get their chance. Navigation requests (`page.goto("/client")`) are never mocked either, so a page whose URL equals an API path still loads your app instead of JSON (the MSW 2 service worker skips them for the same reason).
+- **Anything else falls back.** For a request with another method, the mock calls `route.fallback()`, so other routes (including the mocks for the other methods of the same path) still get their chance. Navigation requests (`page.goto("/client")`, and the load of an iframe) are never mocked either, so a page whose URL equals an API path still loads your app instead of JSON (the MSW 2 service worker skips them for the same reason).
 - **A mock that fails to load falls back too**, and with `debug: true` it logs the error.
 
 ### CORS
