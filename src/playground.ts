@@ -41,6 +41,12 @@ export const playground = async (page: Page) => {
     name: user.name.toUpperCase(),
   }))(page);
 
+  // Example with a whole response
+  await mock.get<User>("/api/user", (user, reply) => reply({ ...user, name: "" }, { status: 400 }))(page);
+  await mock.get("/api/user", (_json, reply) => reply(undefined, { status: 401 }))(page);
+  // @ts-expect-error there is no such option
+  mock.get("/api/user", (_json, reply) => reply(undefined, { state: 401 }));
+
   // Several mocks at once, registered in order
   await applyMocks(page, [mock.get("/api/user"), mock.post("/uniq")]);
 };
