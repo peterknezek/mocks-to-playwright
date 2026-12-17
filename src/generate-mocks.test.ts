@@ -48,15 +48,26 @@ export default mocks;
 
   it("should skip JSON files that are not named after a supported method", () => {
     writeJson(path.join(dir, "api/client/GET.json"));
-    writeJson(path.join(dir, "api/client/PATCH.json"));
+    writeJson(path.join(dir, "api/client/OPTIONS.json"));
     const output = path.join(dir, "out/mocks.ts");
 
     const result = generateMocks(`--folder=${path.join(dir, "api")}`, `--output=${output}`);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr.toString()).toContain("PATCH.json");
-    expect(fs.readFileSync(output, "utf8")).not.toContain("PATCH");
+    expect(result.stderr.toString()).toContain("OPTIONS.json");
+    expect(fs.readFileSync(output, "utf8")).not.toContain("OPTIONS");
     expect(fs.readFileSync(output, "utf8")).toContain("import('../api/client/GET.json', { with: { type: 'json' } })");
+  });
+
+  it("should list every supported method", () => {
+    const methods = ["DELETE", "GET", "PATCH", "POST", "PUT"];
+    methods.forEach((method) => writeJson(path.join(dir, `api/client/${method}.json`)));
+    const output = path.join(dir, "mocks.ts");
+
+    generateMocks(`--folder=${path.join(dir, "api")}`, `--output=${output}`);
+
+    const keys = [...(fs.readFileSync(output, "utf8").match(/'\/client\/[A-Z]+'/g) ?? [])];
+    expect(keys).toEqual(methods.map((method) => `'/client/${method}'`));
   });
 
   it("should match the committed e2e mocks", () => {

@@ -48,7 +48,7 @@ describe("[createMockRoutes] Parts of the module setup", () => {
     expect(mockRoutes).toHaveProperty("mock");
   });
 
-  it("should return an object with get, post, put and delete methods", () => {
+  it("should return an object with get, post, put, patch and delete methods", () => {
     const { mock } = createMockRoutes({
       mocks: {
         "/api/test/GET": Promise.resolve({ default: {} }),
@@ -58,6 +58,7 @@ describe("[createMockRoutes] Parts of the module setup", () => {
     expect(typeof mock.get).toBe("function");
     expect(typeof mock.post).toBe("function");
     expect(typeof mock.put).toBe("function");
+    expect(typeof mock.patch).toBe("function");
     expect(typeof mock.delete).toBe("function");
   });
 
@@ -112,6 +113,14 @@ describe("[createMocksRequest] URL matching", () => {
     expect(predicate(new URL("https://app.test/api/test#top"))).toBe(true);
   });
 
+  it("should ignore a slash at the end", async () => {
+    const { mock } = createMockRoutes({ mocks });
+    const { predicate } = await register(mock.get("/api/test"));
+
+    expect(predicate(new URL("https://app.test/api/test/"))).toBe(true);
+    expect(predicate(new URL("https://app.test/api/test//"))).toBe(false);
+  });
+
   it("should compare the pathname the way the browser encodes it", async () => {
     const { mock } = createMockRoutes({ mocks });
     const { predicate } = await register(mock.get("/api/a b"));
@@ -156,7 +165,7 @@ describe("[createMocksRequest] Mocks functionality", () => {
 
     await handler(route);
 
-    expect(fulfill).toHaveBeenCalledWith({ json: mockData });
+    expect(fulfill).toHaveBeenCalledWith(expect.objectContaining({ json: mockData }));
     expect(fallback).not.toHaveBeenCalled();
   });
 
@@ -166,6 +175,7 @@ describe("[createMocksRequest] Mocks functionality", () => {
         "/api/test/GET": Promise.resolve({ default: { method: "GET" } }),
         "/api/test/POST": Promise.resolve({ default: { method: "POST" } }),
         "/api/test/PUT": Promise.resolve({ default: { method: "PUT" } }),
+        "/api/test/PATCH": Promise.resolve({ default: { method: "PATCH" } }),
         "/api/test/DELETE": Promise.resolve({ default: { method: "DELETE" } }),
       },
     });
@@ -174,12 +184,13 @@ describe("[createMocksRequest] Mocks functionality", () => {
       ["GET", mock.get("/api/test")],
       ["POST", mock.post("/api/test")],
       ["PUT", mock.put("/api/test")],
+      ["PATCH", mock.patch("/api/test")],
       ["DELETE", mock.delete("/api/test")],
     ] as const) {
       const { handler } = await register(mockRoute);
       const { route, fulfill } = createFakeRoute("https://app.test/api/test", method);
       await handler(route);
-      expect(fulfill).toHaveBeenCalledWith({ json: { method } });
+      expect(fulfill).toHaveBeenCalledWith(expect.objectContaining({ json: { method } }));
     }
   });
 
@@ -221,8 +232,47 @@ describe("[createMocksRequest] Mocks functionality", () => {
     await handler(route);
 
     expect(modifier).toHaveBeenCalledTimes(1);
-    expect(modifier).toHaveBeenCalledWith(expected);
-    expect(fulfill).toHaveBeenCalledWith({ json: { test: "value", modified: true } });
+    expect(modifier).toHaveBeenCalledWith(expected, expect.any(Function));
+    expect(fulfill).toHaveBeenCalledWith(expect.objectContaining({ json: { test: "value", modified: true } }));
+  });
+
+  it("should give the modifier its own copy of the mock for every request", async () => {
+    const { mock } = createMockRoutes({
+      mocks: { "/api/test/GET": Promise.resolve({ default: { tags: ["a"] } }) },
+    });
+    const { handler } = await register(
+      mock.get<{ tags: string[] }>("/api/test", (json) => {
+        json.tags.push("b");
+        return json;
+      })
+    );
+
+    for (const { route, fulfill } of [createFakeRoute("https://app.test/"), createFakeRoute("https://app.test/")]) {
+      await handler(route);
+      expect(fulfill).toHaveBeenCalledWith(expect.objectContaining({ json: { tags: ["a", "b"] } }));
+    }
+  });
+
+  it("should not take an error in the modifier for a missing mock", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { mock } = createMockRoutes({
+      mocks: { "/api/test/GET": Promise.resolve({ default: {} }) },
+      debug: true,
+    });
+    const { handler } = await register(
+      mock.get("/api/test", () => {
+        throw new Error("no such field");
+      })
+    );
+    const { route, fulfill, fallback } = createFakeRoute("https://app.test/api/test");
+
+    const failure = await handler(route).catch((error: unknown) => error);
+
+    expect(failure).toEqual(new Error("no such field"));
+    expect(fulfill).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
   });
 
   it("should fall back when the mock doesn't exist", async () => {
@@ -316,6 +366,6 @@ describe("[applyMocks] Several mocks at once", () => {
     const { route, fulfill } = createFakeRoute("https://app.test/api/test");
     const [first] = routes.filter(({ predicate }) => predicate(new URL("https://app.test/api/test")));
     await first?.handler(route);
-    expect(fulfill).toHaveBeenCalledWith({ json: { name: "override" } });
+    expect(fulfill).toHaveBeenCalledWith(expect.objectContaining({ json: { name: "override" } }));
   });
 });

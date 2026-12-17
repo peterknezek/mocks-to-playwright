@@ -23,7 +23,8 @@ Playwright can replay a whole recording with `page.routeFromHAR()`. A HAR file i
 
 - Type-safe mocks that ensure URLs are used with their correct HTTP methods
 - Works with a `Page` or a whole `BrowserContext`
-- Response modifiers to transform mock data
+- Response modifiers to transform mock data, and `reply` for another status, headers or a document
+- One route for a whole API, where a function decides each response
 - Matching by pathname and method, optionally by origin; the query string is ignored
 - Cross-origin APIs work out of the box (see [CORS](#cors))
 - Debug mode for development
@@ -61,6 +62,8 @@ Add this to your package.json scripts:
 }
 ```
 
+Name each JSON file after its method: `GET`, `POST`, `PUT`, `PATCH` or `DELETE`.
+
 #### Project Structure
 
 ```
@@ -91,16 +94,20 @@ const mocks = {
 export default mocks;
 ```
 
-The `{ with: { type: 'json' } }` import attribute is required: Playwright runs your tests in Node.js, which refuses to import JSON without it. Bundlers such as Vite accept it as well. For TypeScript, set `"module"` to `"esnext"`, `"nodenext"` or `"preserve"` in the tsconfig that covers your tests.
+The `{ with: { type: 'json' } }` import attribute is required: Playwright runs your tests in Node.js, which refuses to import JSON without it. A Vite build accepts it as well, but Vite's development server does not (see [below](#using-it-together-with-mocks-to-msw)). For TypeScript, set `"module"` to `"esnext"`, `"nodenext"` or `"preserve"` in the tsconfig that covers your tests.
 
 #### Using it together with mocks-to-msw
 
-The generator has the same CLI and the same file layout as the one in [mocks-to-msw](https://github.com/peterknezek/mocks-to-msw), so one `mocks.ts` can feed both your MSW handlers and your Playwright tests. Both packages install a `generate-mocks` command. The mocks-to-msw generator does not write the import attribute yet, so when both packages are installed, call this one explicitly:
+The generator has the same CLI and the same file layout as the one in [mocks-to-msw](https://github.com/peterknezek/mocks-to-msw), so one folder of JSON files can feed both your MSW handlers and your Playwright tests. A modifier works in both packages without a change, `reply` included.
+
+The generated files differ, though. Node.js needs the import attribute, and Vite's development server serves the JSON as JavaScript, which the browser refuses together with the attribute. Both packages install a `generate-mocks` command, so call each generator by its path and generate one file for each:
 
 ```json
 {
   "scripts": {
-    "generate-mocks": "node node_modules/mocks-to-playwright/dist/generate-mocks.js --folder='tests/mocks/api' --output='tests/mocks/mocks.ts'"
+    "generate-mocks": "npm run generate-mocks:msw && npm run generate-mocks:playwright",
+    "generate-mocks:msw": "node node_modules/mocks-to-msw/dist/generate-mocks.js --folder='src/mocks/api' --output='src/mocks/mocks.ts'",
+    "generate-mocks:playwright": "node node_modules/mocks-to-playwright/dist/generate-mocks.js --folder='src/mocks/api' --output='tests/mocks.ts'"
   }
 }
 ```
@@ -139,7 +146,7 @@ test("shows the client", async ({ page }) => {
 });
 ```
 
-`mock.get()`, `mock.post()`, `mock.put()` and `mock.delete()` return a function. Call it with a page (or a browser context) to register the mock, and `await` it before the app sends the request.
+`mock.get()`, `mock.post()`, `mock.put()`, `mock.patch()` and `mock.delete()` return a function. Call it with a page (or a browser context) to register the mock, and `await` it before the app sends the request.
 
 ### With a browser context
 
@@ -199,10 +206,58 @@ test("shows an approved application", async ({ page }) => {
 });
 ```
 
+### Changing a response
+
+A modifier gets the JSON of the mock and returns the JSON to send, with status 200. Its second argument, `reply(json, options)`, creates the whole response where the JSON alone is not enough:
+
+```ts
+// The JSON with another status
+await mock.get("/client", (client, reply) => reply({ ...client, age: 17 }, { status: 400 }))(page);
+
+// An empty body
+await mock.get("/client", (_client, reply) => reply(undefined, { status: 401 }))(page);
+
+// A document instead of the JSON
+await mock.get("/terms", (_json, reply) =>
+  reply(undefined, { body: "<p>Terms</p>", headers: { "Content-Type": "text/html" } })
+)(page);
+
+// Decided again for every request
+await mock.get("/client", (client, reply) => (signedIn ? client : reply(undefined, { status: 401 })))(page);
+```
+
+| Option    | Type                     | Description                                                    |
+| --------- | ------------------------ | -------------------------------------------------------------- |
+| `status`  | `number`                 | HTTP status, 200 by default.                                   |
+| `headers` | `Record<string, string>` | Headers of the response.                                       |
+| `body`    | `string \| Uint8Array`   | Sent instead of the JSON. Set its `Content-Type` in `headers`. |
+
+- The modifier gets a copy of the JSON for every request, so it may change it in place.
+- An error thrown in a modifier fails the test.
+
+### One route for a whole API
+
+`mock.get()` and the others need a mock file. `createAnswerRoute` takes every request to the given origins, with any method and path, and asks a function for the response:
+
+```ts
+import { applyMocks, createAnswerRoute } from "mocks-to-playwright";
+
+await applyMocks(page, [
+  // Registered first, so it gets what the mocks after it leave
+  createAnswerRoute(["https://api.example.com"], ({ method, url }) => ({
+    status: 501,
+    json: { message: `No mock for ${method} ${new URL(url).pathname}` },
+  })),
+  mock.get("/client"),
+]);
+```
+
+The function gets the `method`, the whole `url` and the `body` the app sent: the parsed JSON, or the text when it is not JSON. It may be async. It returns `{ status, json, headers, body }`, where only `status` is required, or `undefined` to fall back to the other routes.
+
 ### Route order and matching
 
 - **The route registered last is checked first.** That is Playwright's rule for `page.route()`, and it is why a later mock overrides an earlier one. Page routes are checked before context routes.
-- **Pathname and method.** A mock matches when the request's pathname equals the mock's path and the method equals the mock's method. With the `origin` option, the origin must match too; without it, requests to any origin match. Paths are compared literally (no `:param` or `*` patterns).
+- **Pathname and method.** A mock matches when the request's pathname equals the mock's path and the method equals the mock's method. With the `origin` option, the origin must match too; without it, requests to any origin match. Paths are compared literally (no `:param` or `*` patterns), except that a slash at the end makes no difference.
 - **The query string is ignored**, the same way MSW ignores it: `mock.get("/client")` also serves `/client?page=2`.
 - **Anything else falls back.** For a request with another method, the mock calls `route.fallback()`, so other routes (including the mocks for the other methods of the same path) still get their chance. Navigation requests (`page.goto("/client")`) are never mocked either, so a page whose URL equals an API path still loads your app instead of JSON (the MSW 2 service worker skips them for the same reason).
 - **A mock that fails to load falls back too**, and with `debug: true` it logs the error.
@@ -255,4 +310,4 @@ _"mocks-to-playwright"_ serves as an adapter, facilitating the integration of mo
 - **Debug Support**: Helpful logging during development
 - **URL Configuration**: Optional origin configuration for complete URLs
 - **Automatic Mock Generation**: CLI tool to generate type-safe mock imports
-- **One Set of Mocks**: The same `mocks.ts` works with [mocks-to-msw](https://github.com/peterknezek/mocks-to-msw)
+- **One Set of Mocks**: The same JSON files work with [mocks-to-msw](https://github.com/peterknezek/mocks-to-msw)

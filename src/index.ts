@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, Route } from "@playwright/test";
 
-type Method = "GET" | "POST" | "PUT" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Path = `${string}/${Method}`;
 
 /**
@@ -15,10 +15,53 @@ type MethodToPath<P extends Path> = {
   [M in Method]: ExtractBaseUrl<Extract<P, `${string}/${M}`>>;
 };
 
+export interface ReplyOptions {
+  /**
+   * HTTP status of the response, 200 by default.
+   */
+  status?: number;
+  headers?: Record<string, string>;
+  /**
+   * Sent instead of the JSON, for example a PDF or HTML. Set its `Content-Type` in `headers`.
+   */
+  body?: string | Uint8Array;
+}
+
 /**
- * Function with can be modified the response data.
+ * What `reply` returns. A class, so that it cannot be mistaken for JSON with a `status` of its own.
  */
-type ModifierFn<R> = (json: R) => any;
+class Reply {
+  constructor(
+    readonly json: unknown,
+    readonly options: ReplyOptions
+  ) {}
+}
+
+/**
+ * Creates the whole response, where the JSON alone is not enough.
+ * Without `json` and `body` the response is empty.
+ */
+export type ReplyFn = (json?: unknown, options?: ReplyOptions) => Reply;
+
+const reply: ReplyFn = (json, options = {}) => new Reply(json, options);
+
+const fulfill = (route: Route, json: unknown, { status = 200, headers, body }: ReplyOptions = {}) => {
+  if (json === undefined || body !== undefined) {
+    return route.fulfill({ status, headers, body: typeof body === "string" ? body : Buffer.from(body ?? "") });
+  }
+  // Playwright sets the type of most JSONs itself, but not of null, false, 0 and ""
+  const withType = new Headers(headers);
+  if (!withType.has("content-type")) {
+    withType.set("content-type", "application/json");
+  }
+  return route.fulfill({ status, headers: Object.fromEntries(withType), json });
+};
+
+/**
+ * Function that modifies the response data.
+ * It returns the new JSON, or `reply(json, { status, headers, body })` for the whole response.
+ */
+type ModifierFn<R> = (json: R, reply: ReplyFn) => any;
 
 type MockImport = Promise<{ default: any }>;
 
@@ -32,6 +75,9 @@ type MockImport = Promise<{ default: any }>;
  */
 export type MockRoute = (target: Page | BrowserContext) => Promise<void>;
 
+// "/client/" is the same endpoint as "/client", as it is for MSW
+const withoutLastSlash = (pathname: string) => pathname.replace(/\/$/, "");
+
 const createMocksRequest =
   <P extends Path>(options: CreateMockRoutesOptions<P>) =>
   <Res>(method: Method, pathname: string, modifier?: ModifierFn<Res>): MockRoute => {
@@ -44,21 +90,28 @@ const createMocksRequest =
         return route.fallback();
       }
 
-      let json: unknown;
+      let data: any;
       try {
         const mockPath = `${pathname}/${method}` as P;
-        const data = await mocks[mockPath].then((res) => res.default);
+        data = await mocks[mockPath].then((res) => res.default);
         if (debug) {
           console.info(`[mocks-to-playwright] Mock file was loaded. [${method}]: "${pathname}"`);
         }
-        json = typeof modifier === "function" ? modifier(data) : data;
       } catch (error) {
         if (debug) {
           console.error(`[mocks-to-playwright] Mock file was not found. [${method}]: "${pathname}"`, error);
         }
         return route.fallback();
       }
-      return route.fulfill({ json });
+
+      if (typeof modifier !== "function") {
+        return fulfill(route, data);
+      }
+
+      // The modifier gets a copy, because it may change the JSON in place and the next request reads it again.
+      // An error in it is left to Playwright, which fails the test with it.
+      const result = modifier(structuredClone(data), reply);
+      return result instanceof Reply ? fulfill(route, result.json, result.options) : fulfill(route, result);
     };
 
     // Construct the URL from the given pathname and domain.
@@ -81,7 +134,8 @@ const createMocksRequest =
 
     // A predicate rather than a glob, because a glob matches the full URL, query string included.
     const matchesUrl = (requestUrl: URL) =>
-      requestUrl.pathname === url.pathname && (url.origin === undefined || requestUrl.origin === url.origin);
+      withoutLastSlash(requestUrl.pathname) === withoutLastSlash(url.pathname) &&
+      (url.origin === undefined || requestUrl.origin === url.origin);
 
     return async (target) => {
       await target.route(matchesUrl, getMock);
@@ -99,6 +153,10 @@ type MockNamespace<P extends Path> = {
   ) => MockRoute;
   put: <ResponseType = Record<string, any>>(
     uri: MethodToPath<P>["PUT"],
+    modifier?: ModifierFn<ResponseType>
+  ) => MockRoute;
+  patch: <ResponseType = Record<string, any>>(
+    uri: MethodToPath<P>["PATCH"],
     modifier?: ModifierFn<ResponseType>
   ) => MockRoute;
   delete: <ResponseType = Record<string, any>>(
@@ -119,6 +177,8 @@ const createMockNamespace = <P extends Path>(options: CreateMockRoutesOptions<P>
      * ```ts
      * await mock.get('/api/user')(page)
      * await mock.get('/api/user', (json) => ({ ...json, data: 'modified' }))(page)
+     * await mock.get('/api/user', (json, reply) => reply({ ...json, data: 'modified' }, { status: 400 }))(page)
+     * await mock.get('/api/user', (_json, reply) => reply(undefined, { status: 401 }))(page)
      * ```
      */
     get: <ResponseType = Record<string, any>>(uri: MethodToPath<P>["GET"], modifier?: ModifierFn<ResponseType>) =>
@@ -149,6 +209,19 @@ const createMockNamespace = <P extends Path>(options: CreateMockRoutesOptions<P>
      */
     put: <ResponseType = Record<string, any>>(uri: MethodToPath<P>["PUT"], modifier?: ModifierFn<ResponseType>) =>
       mocksRequest("PUT", uri, modifier),
+    /**
+     * Mocks a PATCH request to the given URI.
+     * @param uri The URI to intercept.
+     * @param modifier A function that modifies the response data.
+     * @returns A function that registers the mock on a page or a browser context.
+     * @example
+     * ```ts
+     * await mock.patch('/api/user')(page)
+     * await mock.patch('/api/user', (json) => ({ ...json, data: 'modified' }))(page)
+     * ```
+     */
+    patch: <ResponseType = Record<string, any>>(uri: MethodToPath<P>["PATCH"], modifier?: ModifierFn<ResponseType>) =>
+      mocksRequest("PATCH", uri, modifier),
     /**
      * Mocks a DELETE request to the given URI.
      * @param uri The URI to intercept.
@@ -235,4 +308,68 @@ export const applyMocks = async (target: Page | BrowserContext, routes: readonly
   for (const route of routes) {
     await route(target);
   }
+};
+
+/**
+ * The whole response to one request. Without `json` and `body` it is empty.
+ */
+export interface Answer extends ReplyOptions {
+  status: number;
+  json?: unknown;
+}
+
+/**
+ * Decides the response to a request. Without an answer, the request falls back to the other routes.
+ */
+export type AnswerRequest = (request: {
+  method: string;
+  /** The whole URL, with the query string. */
+  url: string;
+  /** What the app sent: the parsed JSON, the text when it is not JSON, or undefined for an empty body. */
+  body: unknown;
+}) => Answer | undefined | Promise<Answer | undefined>;
+
+const parseBody = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text || undefined;
+  }
+};
+
+/**
+ * Creates one route for every request to the given origins, with any method and path.
+ * Unlike `mock.get()`, it needs no mock file: a function decides each response.
+ * Navigations are left alone, as they are by the mocks.
+ * @param origins The origins to intercept, that is the scheme, the domain and the port of each.
+ * @param answer A function that decides the response.
+ * @example
+ * ```ts
+ * await createAnswerRoute(['https://api.example.com'], ({ method, url }) => {
+ *   const { pathname } = new URL(url);
+ *   return method === 'GET' && pathname === '/client'
+ *     ? { status: 200, json: { name: 'John' } }
+ *     : { status: 501, json: { message: `No mock for ${method} ${pathname}` } };
+ * })(page);
+ * ```
+ */
+export const createAnswerRoute = (origins: readonly string[], answer: AnswerRequest): MockRoute => {
+  const anyOrigin = origins.map((origin) => new URL(origin).origin);
+
+  return async (target) => {
+    await target.route(
+      (url) => anyOrigin.includes(url.origin),
+      async (route) => {
+        const request = route.request();
+        const found = request.isNavigationRequest()
+          ? undefined
+          : await answer({
+              method: request.method(),
+              url: request.url(),
+              body: parseBody(request.postData() ?? ""),
+            });
+        return found ? fulfill(route, found.json, found) : route.fallback();
+      }
+    );
+  };
 };
