@@ -1,4 +1,3 @@
-import { $ } from "bun";
 import { rm } from "node:fs/promises";
 
 await rm("dist", { recursive: true, force: true });
@@ -9,7 +8,6 @@ await Bun.build({
   target: "node",
   format: "esm",
   packages: "external",
+  // type checks the sources and writes the .d.ts files
+  dts: true,
 });
-
-// bun build does not emit declarations; tsc does
-await $`tsc -p tsconfig.build.json`;

@@ -1,3 +1,24 @@
 [fmt]
 printWidth = 120
 trailingComma = "es5"
+
+[lint]
+typeAware = true
+# also reports type errors, so there is no separate `bun check`
+typeCheck = true
+
+[lint.categories]
+correctness = "warn"
+
+# `any` is a deliberate part of the public types: a mock is whatever JSON the user has
+[lint.rules]
+"@typescript-eslint/no-explicit-any" = "off"
+"@typescript-eslint/no-unsafe-argument" = "off"
+"@typescript-eslint/no-unsafe-assignment" = "off"
+"@typescript-eslint/no-unsafe-call" = "off"
+"@typescript-eslint/no-unsafe-return" = "off"
+
+# the tests pass async functions without an await where the API accepts a promise
+[[lint.overrides]]
+files = ["src/**/*.test.ts", "e2e/**"]
+rules = { "@typescript-eslint/require-await" = "off" }

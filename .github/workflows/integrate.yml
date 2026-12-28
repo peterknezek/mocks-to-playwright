@@ -31,7 +31,7 @@ jobs:
           bun-version-file: ".bun-version"
 
       - name: Install Dependencies
-        run: bun install --frozen-lockfile
+        run: bun ci
 
       - name: Check formatting
         run: bun run format:check
