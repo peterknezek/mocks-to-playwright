@@ -1,23 +1,83 @@
+# Every push to main is released by mergeship: https://github.com/peterknezek/mergeship
+#
+# It publishes first and creates the tag last. If a job fails, use "Re-run failed jobs": what is
+# already done is skipped. A release that was published but not tagged is completed by the next run.
+#
+# mergeship runs from source at a fixed commit until it has a release of its own.
 name: Release
+
 on:
   push:
     branches:
       - main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {} # nothing by default; each job asks for what it needs
+
+env:
+  MERGESHIP_COMMIT: 7be899a9f382d00664b81e9c60f7536071f9632e
+  MERGESHIP_BUN: 1.5.0
+
 jobs:
-  release:
-    name: Release
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
-
     permissions:
-      contents: write # to be able to publish a GitHub release
-      issues: write # to be able to comment on released issues
-      pull-requests: write # to be able to comment on released pull requests
-
+      contents: read
+      pull-requests: read
+    outputs:
+      released: ${{ steps.plan.outputs.released }}
+      heal: ${{ steps.plan.outputs.heal }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Bun for mergeship
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.MERGESHIP_BUN }}
+
+      - name: Get mergeship
+        run: |
+          git clone --quiet https://github.com/peterknezek/mergeship.git "$RUNNER_TEMP/mergeship"
+          git -C "$RUNNER_TEMP/mergeship" checkout --quiet "$MERGESHIP_COMMIT"
+
+      - name: Plan
+        id: plan
+        run: bun --no-install "$RUNNER_TEMP/mergeship/src/cli.ts" plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Keep the plan for the next jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: mergeship-plan
+          path: |
+            ${{ steps.plan.outputs.plan-file }}
+            ${{ steps.plan.outputs.notes-file }}
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish
+    needs: plan
+    if: needs.plan.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # for trusted publishing on npm, so there is no npm token
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       # Playwright runs on Node for the users of this package, so the integration tests do too
       - name: Setup Node.js
@@ -46,8 +106,60 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Release
+      - name: Setup Bun for mergeship
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.MERGESHIP_BUN }}
+
+      - name: Get mergeship
+        run: |
+          git clone --quiet https://github.com/peterknezek/mergeship.git "$RUNNER_TEMP/mergeship"
+          git -C "$RUNNER_TEMP/mergeship" checkout --quiet "$MERGESHIP_COMMIT"
+
+      - name: Get the plan
+        uses: actions/download-artifact@v8
+        with:
+          name: mergeship-plan
+          path: ${{ runner.temp }}/mergeship-plan
+
+      - name: Publish
+        run: bun --no-install "$RUNNER_TEMP/mergeship/src/cli.ts" publish --plan-dir "$RUNNER_TEMP/mergeship-plan"
+
+  finalize:
+    name: Tag and release
+    needs: [plan, publish]
+    # after a successful publish, or for healing when there is nothing to publish
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.publish.result == 'success' ||
+      (needs.publish.result == 'skipped' &&
+      needs.plan.outputs.released == 'false' &&
+      needs.plan.outputs.heal == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the tag and the GitHub release
+    steps:
+      - name: Setup Bun for mergeship
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.MERGESHIP_BUN }}
+
+      - name: Get mergeship
+        run: |
+          git clone --quiet https://github.com/peterknezek/mergeship.git "$RUNNER_TEMP/mergeship"
+          git -C "$RUNNER_TEMP/mergeship" checkout --quiet "$MERGESHIP_COMMIT"
+
+      - name: Get the plan
+        uses: actions/download-artifact@v8
+        with:
+          name: mergeship-plan
+          path: ${{ runner.temp }}/mergeship-plan
+
+      # This job can write to the repository, so it runs in an empty folder and reads no project file
+      - name: Finalize
+        run: |
+          cd "$(mktemp -d "$RUNNER_TEMP/finalize.XXXXXX")"
+          : > empty.toml
+          bun --no-install "$RUNNER_TEMP/mergeship/src/cli.ts" finalize --config empty.toml --plan-dir "$RUNNER_TEMP/mergeship-plan"
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: bunx -p semantic-release -p @semantic-release/exec semantic-release
+          GITHUB_TOKEN: ${{ github.token }}
