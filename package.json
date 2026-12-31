@@ -63,5 +63,23 @@
     "oxlint": "^1.89.0",
     "oxlint-tsgolint": "^7.0.2005",
     "typescript": "^7.0.2"
+  },
+  "release": {
+    "branches": [
+      "main"
+    ],
+    "plugins": [
+      "@semantic-release/commit-analyzer",
+      "@semantic-release/release-notes-generator",
+      [
+        "@semantic-release/exec",
+        {
+          "verifyConditionsCmd": "bun pm whoami",
+          "prepareCmd": "bun pm pkg set version=${nextRelease.version}",
+          "publishCmd": "bun publish"
+        }
+      ],
+      "@semantic-release/github"
+    ]
   }
 }
